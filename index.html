@@ -367,21 +367,1267 @@
 
         // --- AUTHENTICATION & ACCOUNT SYSTEM ---
         let currentUser = loadFromStorage(STORAGE_KEYS.CURRENT_USER, null);
-// ... existing code ... -->
-        // Initialize Application on Load & Sync Across Tabs
-        function initializeApp() {
-            posts = loadFromStorage(STORAGE_KEYS.POSTS, []);
-            if (!Array.isArray(posts)) posts = [];
 
-            users = loadFromStorage(STORAGE_KEYS.USERS, []);
-            if (!Array.isArray(users)) users = [];
+        // --- COMBINED HIJRI & GREGORIAN DATE HELPERS ---
+        function toWesternDigits(str) {
+            return String(str).replace(/[٠-٩۰-۹]/g, d => {
+                const code = d.charCodeAt(0);
+                if (code >= 0x0660 && code <= 0x0669) return String(code - 0x0660);
+                if (code >= 0x06F0 && code <= 0x06F9) return String(code - 0x06F0);
+                return d;
+            });
+        }
 
-            currentUser = loadFromStorage(STORAGE_KEYS.CURRENT_USER, null);
+        function formatNumberWestern(num) {
+            return Number(num || 0).toLocaleString('en-US');
+        }
 
-            if (window.localStorage.getItem(STORAGE_KEYS.AI_TOOLS) !== null) {
-                aiTools = loadFromStorage(STORAGE_KEYS.AI_TOOLS, [...DEFAULT_AI_TOOLS]);
+        function formatCombinedDate(dateObj = new Date(), lang = 'ar') {
+            try {
+                if (lang === 'en') {
+                    const gregEn = new Intl.DateTimeFormat('en-US-u-nu-latn', {
+                        year: 'numeric',
+                        month: 'long',
+                        day: 'numeric'
+                    }).format(dateObj);
+                    const hijriEn = new Intl.DateTimeFormat('en-US-u-ca-islamic-umalqura-nu-latn', {
+                        year: 'numeric',
+                        month: 'long',
+                        day: 'numeric'
+                    }).format(dateObj);
+                    return toWesternDigits(`${gregEn} | ${hijriEn}`);
+                }
+                const hijriAr = new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura-nu-latn', {
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric'
+                }).format(dateObj);
+                const gregAr = new Intl.DateTimeFormat('ar-JO-u-nu-latn', {
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric'
+                }).format(dateObj);
+                return toWesternDigits(`${hijriAr} / ${gregAr} م`);
+            } catch (e) {
+                return toWesternDigits(dateObj.toLocaleDateString('en-US'));
+            }
+        }
+
+        function updateHeaderLiveDate() {
+            const el = document.getElementById('live-date-text');
+            if (!el) return;
+            const now = new Date();
+            const weekday = new Intl.DateTimeFormat('ar-JO', { weekday: 'long' }).format(now);
+            el.textContent = toWesternDigits(`${weekday}، ${formatCombinedDate(now, 'ar')}`);
+        }
+
+        // --- APPLICATION STATE & ROUTER ---
+        let state = {
+            view: 'home',
+            selectedCategory: 'All',
+            selectedTextType: 'All',
+            selectedTopic: null,
+            selectedPostId: null,
+            selectedAuthorName: null,
+            kwicQuery: '',
+            aiCategoryFilter: 'All'
+        };
+
+        const router = {
+            navigate(view, param = null) {
+                state.view = view;
+                if (view === 'article') state.selectedPostId = param;
+                if (view === 'author') state.selectedAuthorName = param;
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                render();
+            }
+        };
+
+        // --- UTILITY & HELPER FUNCTIONS ---
+        function escapeHTML(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function countWords(text) {
+            if (!text) return 0;
+            const plain = String(text).replace(/<[^>]*>/g, ' ').trim();
+            if (!plain) return 0;
+            return plain.split(/\s+/).filter(Boolean).length;
+        }
+
+        function calculateReadingTime(text, lang = 'ar') {
+            const words = countWords(text);
+            const mins = Math.max(1, Math.ceil(words / 200));
+            if (lang === 'en') {
+                return `${mins} min read`;
+            }
+            if (mins === 1) return 'دقيقة واحدة للقراءة';
+            if (mins === 2) return 'دقيقتان للقراءة';
+            if (mins >= 3 && mins <= 10) return `${mins} دقائق للقراءة`;
+            return `${mins} دقيقة للقراءة`;
+        }
+
+        function showToast(message, type = 'success') {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+            const toast = document.createElement('div');
+            const bgClass = type === 'error' ? 'bg-red-700' : 'bg-burgundy';
+            toast.className = `${bgClass} text-white px-4 py-3 rounded-xl shadow-lg border border-gold/40 flex items-center gap-2.5 text-sm font-medium pointer-events-auto transform transition-all duration-300`;
+            toast.innerHTML = `<i class="fa-solid ${type === 'error' ? 'fa-circle-exclamation' : 'fa-circle-check'} text-gold"></i><span>${escapeHTML(message)}</span>`;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                setTimeout(() => toast.remove(), 300);
+            }, 3200);
+        }
+
+        function toggleDarkMode() {
+            const isDark = document.documentElement.classList.toggle('dark');
+            window.localStorage.setItem('yarmouk_dark_mode', isDark ? '1' : '0');
+            const icon = document.getElementById('darkModeIcon');
+            if (icon) {
+                icon.className = isDark ? 'fa-solid fa-sun text-sm' : 'fa-solid fa-moon text-sm';
+            }
+        }
+
+        function renderAvatarHTML(name, avatarUrl = null, sizeClass = 'w-10 h-10 text-base') {
+            const cleanName = (name || 'م').trim();
+            const initial = cleanName.charAt(0) || 'م';
+            if (avatarUrl) {
+                return `<img src="${escapeHTML(avatarUrl)}" alt="${escapeHTML(cleanName)}" class="${sizeClass} rounded-full object-cover border-2 border-gold/60 shrink-0" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+                        <div style="display:none;" class="${sizeClass} rounded-full bg-burgundy text-gold font-bold items-center justify-center border-2 border-gold/60 shrink-0 select-none">${escapeHTML(initial)}</div>`;
+            }
+            return `<div class="${sizeClass} rounded-full bg-burgundy text-gold font-bold flex items-center justify-center border-2 border-gold/60 shrink-0 select-none">${escapeHTML(initial)}</div>`;
+        }
+
+        function openModal(htmlContent) {
+            const backdrop = document.getElementById('modal-backdrop');
+            const content = document.getElementById('modal-content');
+            if (!backdrop || !content) return;
+            content.innerHTML = htmlContent;
+            backdrop.classList.remove('hidden');
+        }
+
+        function closeModal() {
+            const backdrop = document.getElementById('modal-backdrop');
+            if (backdrop) backdrop.classList.add('hidden');
+        }
+
+        // --- AUTHENTICATION UI & HANDLERS ---
+        function updateAuthNavbar() {
+            const container = document.getElementById('auth-nav-container');
+            if (!container) return;
+            if (currentUser) {
+                container.innerHTML = `
+                    <button onclick="router.navigate('account')" class="flex items-center gap-2 bg-gray-100 dark:bg-gray-800 hover:bg-burgundy/10 dark:hover:bg-gray-700 px-3 py-1.5 rounded-full transition border border-gold/40">
+                        ${renderAvatarHTML(currentUser.name, currentUser.avatar, 'w-7 h-7 text-xs')}
+                        <span class="text-xs sm:text-sm font-semibold text-gray-800 dark:text-gray-100 max-w-[110px] truncate">${escapeHTML(currentUser.name)}</span>
+                    </button>
+                `;
+            } else {
+                container.innerHTML = `
+                    <button onclick="openAuthModal()" class="px-3.5 py-2 rounded-full border border-burgundy/40 dark:border-gold/50 text-burgundy dark:text-gold hover:bg-burgundy hover:text-white dark:hover:bg-gold dark:hover:text-gray-900 font-medium text-xs sm:text-sm transition flex items-center gap-1.5">
+                        <i class="fa-regular fa-user"></i>
+                        <span>تسجيل الدخول</span>
+                    </button>
+                `;
+            }
+        }
+
+        function openAuthModal() {
+            const deptOptions = FACULTY_DEPARTMENTS.map(d => `<option value="${escapeHTML(d)}">${escapeHTML(d)}</option>`).join('');
+            openModal(`
+                <div class="pt-2">
+                    <div class="text-center mb-6">
+                        <div class="w-12 h-12 rounded-2xl bg-burgundy text-gold mx-auto flex items-center justify-center text-xl mb-3 shadow">
+                            <i class="fa-solid fa-graduation-cap"></i>
+                        </div>
+                        <h2 class="text-2xl font-bold heading-arabic text-burgundy dark:text-gold">بوابة الباحثين والطلبة</h2>
+                        <p class="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-1">سجّل دخولك أو أنشئ ملفك الأكاديمي لإدارة تدويناتك ونصوصك اللغوية</p>
+                    </div>
+                    <form onsubmit="handleAuthSubmit(event)" class="space-y-4">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">الاسم الكامل *</label>
+                                <input type="text" id="auth-name" required placeholder="مثال: د. أحمد العمري / رنيم الخالدي" class="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm focus:ring-2 focus:ring-burgundy outline-none">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">البريد الجامعي *</label>
+                                <input type="email" id="auth-email" required placeholder="name@yu.edu.jo" class="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm focus:ring-2 focus:ring-burgundy outline-none" dir="ltr">
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">الصفة الأكاديمية *</label>
+                                <select id="auth-role" class="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm focus:ring-2 focus:ring-burgundy outline-none">
+                                    <option value="طالب / باحث">طالب / باحث</option>
+                                    <option value="عضو هيئة تدريس">عضو هيئة تدريس</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">اختر قسمك الأكاديمي *</label>
+                                <select id="auth-major" class="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm focus:ring-2 focus:ring-burgundy outline-none">
+                                    ${deptOptions}
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">نبذة أكاديمية مختصرة</label>
+                            <textarea id="auth-bio" rows="2" placeholder="اهتماماتك البحثية في اللغة، الأدب، أو لسانيات المدونات..." class="w-full px-3.5 py-2 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm focus:ring-2 focus:ring-burgundy outline-none"></textarea>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">صورة شخصية (اختياري)</label>
+                            <input type="file" id="auth-avatar-file" accept="image/*" class="w-full text-xs text-gray-500 file:ml-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-semibold file:bg-burgundy/10 file:text-burgundy hover:file:bg-burgundy/20">
+                        </div>
+                        <button type="submit" class="w-full bg-burgundy hover:bg-burgundy-light text-white font-bold py-3 rounded-xl shadow transition">
+                            دخول / حفظ الملف الأكاديمي
+                        </button>
+                    </form>
+                </div>
+            `);
+        }
+
+        function handleAuthSubmit(e) {
+            e.preventDefault();
+            const name = document.getElementById('auth-name').value.trim();
+            const email = document.getElementById('auth-email').value.trim();
+            const role = document.getElementById('auth-role').value;
+            const major = document.getElementById('auth-major').value;
+            const bio = document.getElementById('auth-bio').value.trim() || `باحث في ${major} - كلية الآداب، جامعة اليرموك.`;
+            const fileInput = document.getElementById('auth-avatar-file');
+
+            const finalizeUser = (avatarData) => {
+                const existingIdx = users.findIndex(u => u.email.toLowerCase() === email.toLowerCase() || u.name === name);
+                const userObj = {
+                    id: existingIdx >= 0 ? users[existingIdx].id : 'user-' + Date.now(),
+                    name,
+                    email,
+                    role,
+                    major,
+                    bio,
+                    avatar: avatarData || (existingIdx >= 0 ? users[existingIdx].avatar : null)
+                };
+                if (existingIdx >= 0) {
+                    users[existingIdx] = userObj;
+                } else {
+                    users.push(userObj);
+                }
+                currentUser = userObj;
+                saveToStorage(STORAGE_KEYS.USERS, users);
+                saveToStorage(STORAGE_KEYS.CURRENT_USER, currentUser);
+                updateAuthNavbar();
+                closeModal();
+                showToast(`أهلاً بك، ${name}`);
+                render();
+            };
+
+            if (fileInput && fileInput.files && fileInput.files[0]) {
+                const reader = new FileReader();
+                reader.onload = (ev) => finalizeUser(ev.target.result);
+                reader.onerror = () => finalizeUser(null);
+                reader.readAsDataURL(fileInput.files[0]);
+            } else {
+                finalizeUser(null);
+            }
+        }
+
+        function logoutUser() {
+            currentUser = null;
+            window.localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+            updateAuthNavbar();
+            showToast('تم تسجيل الخروج بنجاح');
+            router.navigate('home');
+        }
+
+        // --- FILTERS & CORPUS EXPORT ---
+        function filterCategory(category) {
+            state.selectedCategory = category;
+            state.selectedTopic = null;
+            if (state.view !== 'home') {
+                state.view = 'home';
+            }
+            document.querySelectorAll('.category-nav-btn').forEach(btn => {
+                const isMatch = (category === 'All' && btn.textContent.includes('الكل')) || btn.textContent.trim() === category;
+                if (isMatch) {
+                    btn.className = 'category-nav-btn px-3.5 py-1.5 rounded-full bg-burgundy text-white transition shrink-0';
+                } else {
+                    btn.className = 'category-nav-btn px-3.5 py-1.5 rounded-full bg-gray-200/80 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-burgundy/10 transition shrink-0';
+                }
+            });
+            render();
+        }
+
+        function setTextTypeFilter(type) {
+            state.selectedTextType = type;
+            render();
+        }
+
+        function filterByTopic(topic) {
+            state.selectedTopic = topic;
+            state.view = 'home';
+            render();
+        }
+
+        function exportCorpusTxt() {
+            if (!posts.length) {
+                showToast('لا توجد نصوص منشورة لتصديرها حالياً', 'error');
+                return;
+            }
+            const lines = posts.map((p, idx) => {
+                const typeLabel = p.textType === 'corpus' ? 'نص مدونة لغوية موثق (Corpus Text)' : 'مقال بقلم الكاتب (Original Article)';
+                const sourceLine = p.textType === 'corpus' && p.source ? `SOURCE: ${p.source}\n` : '';
+                const topicLine = p.topic ? `TOPIC: ${p.topic}\n` : '';
+                const plainBody = String(p.content || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+                return `=== ENTRY #${idx + 1} ===\nTITLE: ${p.title}\nAUTHOR: ${p.author.name} (${p.author.role} - ${p.author.major})\nCATEGORY: ${p.category}\nGENRE: ${p.genre || 'أكاديمي'}\nTEXT_TYPE: ${typeLabel}\n${sourceLine}${topicLine}DATE: ${p.date}\nWORD_COUNT: ${countWords(p.content)}\n\n${plainBody}\n\n`;
+            });
+            const blob = new Blob([lines.join('--------------------------------------------------\n\n')], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `yarmouk_arts_corpus_${new Date().toISOString().slice(0, 10)}.txt`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            showToast('تم تصدير ملف المدونة اللغوية (.txt) بنجاح');
+        }
+
+        // --- VIEW RENDERERS ---
+        function renderTopicPill(topic) {
+            if (!topic) return '';
+            return `<button onclick="event.stopPropagation(); filterByTopic('${escapeHTML(topic).replace(/'/g, "\\'")}')" class="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-burgundy dark:text-gold hover:bg-burgundy hover:text-white transition">
+                <span>#</span><span>${escapeHTML(topic)}</span>
+            </button>`;
+        }
+
+        function renderTextTypeBadge(post) {
+            if (post.textType === 'corpus') {
+                return `<span class="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-burgundy text-white">
+                    <i class="fa-solid fa-database text-[10px]"></i> نص مدونة
+                </span>`;
+            }
+            return `<span class="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-gold/20 text-burgundy dark:text-gold border border-gold/40">
+                <i class="fa-solid fa-feather-pointed text-[10px]"></i> مقال
+            </span>`;
+        }
+
+        function renderHomeHTML() {
+            const totalWords = posts.reduce((acc, p) => acc + countWords(p.content), 0);
+
+            // Apply active filters
+            const filteredPosts = posts.filter(p => {
+                const catOk = state.selectedCategory === 'All' || p.category === state.selectedCategory;
+                const typeOk = state.selectedTextType === 'All'
+                    || (state.selectedTextType === 'article' && p.textType !== 'corpus')
+                    || (state.selectedTextType === 'corpus' && p.textType === 'corpus');
+                const topicOk = !state.selectedTopic || (p.topic && p.topic.trim() === state.selectedTopic);
+                return catOk && typeOk && topicOk;
+            });
+
+            const quickAvatar = currentUser
+                ? renderAvatarHTML(currentUser.name, currentUser.avatar, 'w-10 h-10 text-sm')
+                : `<div class="w-10 h-10 rounded-full bg-burgundy/10 text-burgundy dark:text-gold flex items-center justify-center shrink-0"><i class="fa-solid fa-feather-pointed"></i></div>`;
+
+            let feedContentHTML = '';
+            if (filteredPosts.length === 0) {
+                feedContentHTML = `
+                    <div class="bg-white dark:bg-paper-cardDark rounded-2xl border border-dashed border-gold/60 p-10 sm:p-14 text-center shadow-sm">
+                        <div class="w-16 h-16 rounded-2xl bg-burgundy/10 text-burgundy dark:text-gold mx-auto flex items-center justify-center text-2xl mb-4">
+                            <i class="fa-solid fa-book-open-reader"></i>
+                        </div>
+                        <h3 class="text-xl sm:text-2xl font-bold heading-arabic text-gray-800 dark:text-gray-100 mb-2">
+                            لا توجد تدوينات منشورة بعد.. كن أول من يثري مدونات آداب اليرموك!
+                        </h3>
+                        <p class="text-sm text-gray-500 dark:text-gray-400 max-w-lg mx-auto mb-6">
+                            شارك مقالاتك اللغوية والأدبية أو أضف نصوصاً موثقة لبناء مدونة لغوية حية لطلبة وأساتذة كلية الآداب.
+                        </p>
+                        <div class="flex flex-wrap items-center justify-center gap-3">
+                            <button onclick="router.navigate('write')" class="bg-burgundy hover:bg-burgundy-light text-white px-6 py-2.5 rounded-full font-bold text-sm shadow transition inline-flex items-center gap-2">
+                                <i class="fa-solid fa-pen-nib"></i>
+                                <span>ابدأ التدوين الآن</span>
+                            </button>
+                            ${(state.selectedCategory !== 'All' || state.selectedTextType !== 'All' || state.selectedTopic) ? `
+                                <button onclick="state.selectedCategory='All'; state.selectedTextType='All'; state.selectedTopic=null; filterCategory('All');" class="px-5 py-2.5 rounded-full border border-gray-300 dark:border-gray-700 text-sm font-medium hover:bg-gray-100 dark:hover:bg-gray-800 transition">
+                                    إظهار جميع التصنيفات
+                                </button>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            } else {
+                const cardsHTML = filteredPosts.map(post => {
+                    const isEn = post.lang === 'en';
+                    const words = countWords(post.content);
+                    const readTime = calculateReadingTime(post.content, post.lang);
+                    const excerpt = String(post.content || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 175) + '...';
+                    return `
+                        <article dir="${isEn ? 'ltr' : 'rtl'}" onclick="router.navigate('article', '${post.id}')" class="group bg-white dark:bg-paper-cardDark rounded-2xl border border-gray-200/80 dark:border-gray-800 p-6 shadow-sm hover:shadow-md hover:border-gold/60 transition cursor-pointer flex flex-col justify-between">
+                            <div>
+                                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        ${renderTextTypeBadge(post)}
+                                        <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">${escapeHTML(post.category)}</span>
+                                        ${post.genre ? `<span class="text-[11px] px-2 py-0.5 rounded-full bg-burgundy/5 dark:bg-gold/10 text-burgundy dark:text-gold">${escapeHTML(post.genre)}</span>` : ''}
+                                    </div>
+                                    <span class="text-[11px] text-gray-500 dark:text-gray-400 flex items-center gap-1">
+                                        <i class="fa-regular fa-clock text-burgundy dark:text-gold"></i>
+                                        <span>${escapeHTML(readTime)}</span>
+                                    </span>
+                                </div>
+
+                                <h3 class="text-xl font-bold ${isEn ? 'heading-english' : 'heading-arabic'} text-gray-900 dark:text-white group-hover:text-burgundy dark:group-hover:text-gold transition mb-2 leading-snug">
+                                    ${escapeHTML(post.title)}
+                                </h3>
+
+                                ${post.textType === 'corpus' && post.source ? `
+                                    <div class="mb-2.5 text-xs font-semibold text-burgundy dark:text-gold bg-burgundy/5 dark:bg-gold/10 px-3 py-1.5 rounded-lg border-r-2 border-burgundy dark:border-gold">
+                                        <i class="fa-solid fa-quote-right ml-1"></i> المصدر: ${escapeHTML(post.source)}
+                                    </div>
+                                ` : ''}
+
+                                <p class="text-sm text-gray-600 dark:text-gray-300 leading-relaxed mb-4 line-clamp-3">
+                                    ${escapeHTML(excerpt)}
+                                </p>
+                            </div>
+
+                            <div>
+                                ${post.topic ? `<div class="mb-3">${renderTopicPill(post.topic)}</div>` : ''}
+                                <div class="pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2">
+                                    <div onclick="event.stopPropagation(); router.navigate('author', '${escapeHTML(post.author.name).replace(/'/g, "\\'")}')" class="flex items-center gap-2.5 hover:opacity-80 transition">
+                                        ${renderAvatarHTML(post.author.name, post.author.avatar, 'w-9 h-9 text-xs')}
+                                        <div>
+                                            <div class="text-xs font-bold text-gray-800 dark:text-gray-100 hover:text-burgundy dark:hover:text-gold">${escapeHTML(post.author.name)}</div>
+                                            <div class="text-[11px] text-gray-500 dark:text-gray-400">${escapeHTML(post.author.role)} • ${formatNumberWestern(words)} كلمة</div>
+                                        </div>
+                                    </div>
+                                    <span class="text-[11px] text-gray-400">${escapeHTML(toWesternDigits(post.date))}</span>
+                                </div>
+                                    </div>
+                                    <span class="text-[11px] text-gray-400">${escapeHTML(post.date)}</span>
+                                </div>
+                            </div>
+                        </article>
+                    `;
+                }).join('');
+
+                feedContentHTML = `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">${cardsHTML}</div>`;
             }
 
+            return `
+                <div class="space-y-6">
+                    <!-- Academic Quick-Compose Prompt Bar -->
+                    <div onclick="router.navigate('write')" class="bg-white dark:bg-paper-cardDark rounded-2xl border border-gray-200 dark:border-gray-800 hover:border-gold/70 p-4 shadow-sm hover:shadow transition cursor-pointer flex items-center justify-between gap-4">
+                        <div class="flex items-center gap-3 min-w-0">
+                            ${quickAvatar}
+                            <span class="text-sm sm:text-base text-gray-500 dark:text-gray-400 truncate">
+                                هل لديك مقال لغوي أو تأمل أدبي؟ ابدأ تدوينتك هنا...
+                            </span>
+                        </div>
+                        <div class="w-10 h-10 rounded-full bg-burgundy/10 text-burgundy dark:text-gold flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-pen-to-square"></i>
+                        </div>
+                    </div>
+
+                    <!-- Corpus Statistics Bar -->
+                    <div class="bg-white dark:bg-paper-cardDark rounded-2xl border border-gray-200 dark:border-gray-800 p-4 sm:px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                        <div class="flex flex-wrap items-center gap-4 sm:gap-8 text-xs sm:text-sm">
+                            <div class="flex items-center gap-2">
+                                <span class="w-8 h-8 rounded-lg bg-burgundy/10 text-burgundy dark:text-gold flex items-center justify-center"><i class="fa-solid fa-file-lines"></i></span>
+                                <div>
+                                    <span class="text-gray-500 dark:text-gray-400 block text-[11px]">إجمالي النصوص المنشورة</span>
+                                    <strong class="text-gray-900 dark:text-white font-bold">${formatNumberWestern(posts.length)} نص</strong>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <span class="w-8 h-8 rounded-lg bg-gold/15 text-burgundy dark:text-gold flex items-center justify-center"><i class="fa-solid fa-database"></i></span>
+                                <div>
+                                    <span class="text-gray-500 dark:text-gray-400 block text-[11px]">إجمالي كلمات المدونة</span>
+                                    <strong class="text-gray-900 dark:text-white font-bold">${formatNumberWestern(totalWords)} كلمة</strong>
+                                </div>
+                            </div>
+                        </div>
+                        <button onclick="exportCorpusTxt()" class="px-4 py-2 rounded-xl bg-gray-100 dark:bg-gray-800 hover:bg-burgundy hover:text-white text-gray-800 dark:text-gray-200 text-xs font-bold transition flex items-center gap-2 shrink-0">
+                            <i class="fa-solid fa-download"></i>
+                            <span>تصدير المدونة (.txt)</span>
+                        </button>
+                    </div>
+
+                    <!-- Segmented Text Type Filter Bar & Active Topic Indicator -->
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div class="flex items-center gap-2 bg-white dark:bg-paper-cardDark p-1.5 rounded-xl border border-gray-200 dark:border-gray-800">
+                            <span class="text-xs font-bold text-gray-500 dark:text-gray-400 px-2">نوع النص:</span>
+                            <button onclick="setTextTypeFilter('All')" class="px-3 py-1 rounded-lg text-xs font-bold transition ${state.selectedTextType === 'All' ? 'bg-burgundy text-white' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'}">الكل</button>
+                            <button onclick="setTextTypeFilter('article')" class="px-3 py-1 rounded-lg text-xs font-bold transition ${state.selectedTextType === 'article' ? 'bg-burgundy text-white' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'}">المقالات</button>
+                            <button onclick="setTextTypeFilter('corpus')" class="px-3 py-1 rounded-lg text-xs font-bold transition ${state.selectedTextType === 'corpus' ? 'bg-burgundy text-white' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'}">نصوص المدونة</button>
+                        </div>
+
+                        ${state.selectedTopic ? `
+                            <div class="flex items-center gap-2 bg-burgundy/10 dark:bg-gold/15 text-burgundy dark:text-gold px-3.5 py-1.5 rounded-full text-xs font-bold border border-burgundy/20">
+                                <span>موضوع المدونة: #${escapeHTML(state.selectedTopic)}</span>
+                                <button onclick="filterByTopic(null)" class="hover:text-red-600"><i class="fa-solid fa-xmark"></i></button>
+                            </div>
+                        ` : ''}
+                    </div>
+
+                    <!-- Feed Grid or Empty State -->
+                    ${feedContentHTML}
+                </div>
+            `;
+        }
+
+        function renderArticleHTML(postId) {
+            const post = posts.find(p => p.id === postId);
+            if (!post) {
+                return `<div class="text-center py-16">
+                    <p class="text-lg font-bold mb-4">لم يتم العثور على التدوينة المطلوبة.</p>
+                    <button onclick="router.navigate('home')" class="bg-burgundy text-white px-5 py-2 rounded-full text-sm">العودة للرئيسية</button>
+                </div>`;
+            }
+            const isEn = post.lang === 'en';
+            const readTime = calculateReadingTime(post.content, post.lang);
+            const words = countWords(post.content);
+            const paragraphs = String(post.content || '').split(/\n+/).map(p => p.trim()).filter(Boolean);
+
+            const bodyHTML = paragraphs.map((para, idx) => `
+                <div class="group relative mb-5 p-3 -mx-3 rounded-xl hover:bg-burgundy/[0.03] dark:hover:bg-gold/[0.04] transition">
+                    <p class="text-base sm:text-lg leading-loose text-gray-800 dark:text-gray-200">${escapeHTML(para)}</p>
+                    <button onclick="copyQuote(${idx}, '${post.id}')" class="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-burgundy dark:text-gold opacity-80 hover:opacity-100 bg-burgundy/10 dark:bg-gold/15 px-3 py-1 rounded-full transition">
+                        <i class="fa-solid fa-quote-right"></i>
+                        <span>اقتباس ومشاركة</span>
+                    </button>
+                </div>
+            `).join('');
+
+            const comments = Array.isArray(post.comments) ? post.comments : [];
+            const commentsHTML = comments.length
+                ? comments.map(c => `
+                    <div class="p-4 rounded-xl bg-gray-50 dark:bg-gray-900 border border-gray-200/70 dark:border-gray-800">
+                        <div class="flex items-center justify-between mb-1.5">
+                            <span class="font-bold text-xs sm:text-sm text-burgundy dark:text-gold">${escapeHTML(c.author)}</span>
+                            <span class="text-[11px] text-gray-400">${escapeHTML(c.date)}</span>
+                        </div>
+                        <p class="text-sm text-gray-700 dark:text-gray-300 leading-relaxed">${escapeHTML(c.text)}</p>
+                    </div>
+                `).join('')
+                : `<p class="text-sm text-gray-500 dark:text-gray-400">لا توجد تعليقات أكاديمية بعد. كن أول من يضيف مداخلة علمية.</p>`;
+
+            return `
+                <div dir="${isEn ? 'ltr' : 'rtl'}" class="max-w-4xl mx-auto">
+                    <button onclick="router.navigate('home')" class="mb-6 inline-flex items-center gap-2 text-sm font-semibold text-gray-600 dark:text-gray-300 hover:text-burgundy dark:hover:text-gold transition">
+                        <i class="fa-solid ${isEn ? 'fa-arrow-left' : 'fa-arrow-right'}"></i>
+                        <span>${isEn ? 'Back to Blogs' : 'العودة إلى المدونات'}</span>
+                    </button>
+
+                    <article class="bg-white dark:bg-paper-cardDark rounded-3xl border border-gray-200 dark:border-gray-800 p-6 sm:p-10 shadow-sm">
+                        <div class="flex flex-wrap items-center gap-2 mb-4">
+                            ${renderTextTypeBadge(post)}
+                            <span class="text-xs font-bold px-3 py-1 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">${escapeHTML(post.category)}</span>
+                            ${post.genre ? `<span class="text-xs font-semibold px-3 py-1 rounded-full bg-burgundy/10 text-burgundy dark:text-gold">${escapeHTML(post.genre)}</span>` : ''}
+                            <span class="text-xs text-gray-500 dark:text-gray-400 mr-auto flex items-center gap-1.5">
+                                <i class="fa-regular fa-clock text-burgundy dark:text-gold"></i>
+                                <span>${escapeHTML(readTime)} • ${formatNumberWestern(words)} كلمة</span>
+                            </span>
+                        </div>
+
+                        <h1 class="text-2xl sm:text-4xl font-bold ${isEn ? 'heading-english' : 'heading-arabic'} text-gray-900 dark:text-white leading-snug mb-4">
+                            ${escapeHTML(post.title)}
+                        </h1>
+
+                        ${post.textType === 'corpus' && post.source ? `
+                            <div class="mb-6 p-3.5 rounded-xl bg-burgundy/5 dark:bg-gold/10 border-r-4 border-burgundy dark:border-gold text-sm font-semibold text-burgundy dark:text-gold">
+                                <i class="fa-solid fa-book-bookmark ml-1.5"></i> مصدر النص الموثق: ${escapeHTML(post.source)}
+                            </div>
+                        ` : ''}
+
+                        ${post.topic ? `<div class="mb-6">${renderTopicPill(post.topic)}</div>` : ''}
+
+                        <div onclick="router.navigate('author', '${escapeHTML(post.author.name).replace(/'/g, "\\'")}')" class="flex items-center justify-between flex-wrap gap-4 py-4 mb-8 border-y border-gray-100 dark:border-gray-800 cursor-pointer hover:bg-gray-50/60 dark:hover:bg-gray-800/40 px-2 rounded-xl transition">
+                            <div class="flex items-center gap-3">
+                                ${renderAvatarHTML(post.author.name, post.author.avatar, 'w-12 h-12 text-base')}
+                                <div>
+                                    <div class="font-bold text-base text-gray-900 dark:text-white hover:text-burgundy dark:hover:text-gold">${escapeHTML(post.author.name)}</div>
+                                    <div class="text-xs text-gray-500 dark:text-gray-400">${escapeHTML(post.author.role)} • ${escapeHTML(post.author.major)}</div>
+                                </div>
+                            </div>
+                            <div class="text-xs text-gray-500 dark:text-gray-400">
+                                <i class="fa-regular fa-calendar ml-1"></i> ${escapeHTML(toWesternDigits(post.date))}
+                            </div>
+                        </div>
+
+                        <div class="prose max-w-none">
+                            ${bodyHTML}
+                        </div>
+                    </article>
+
+                    <!-- Academic Comments Section -->
+                    <section dir="rtl" class="mt-8 bg-white dark:bg-paper-cardDark rounded-3xl border border-gray-200 dark:border-gray-800 p-6 sm:p-8 shadow-sm">
+                        <h3 class="text-xl font-bold heading-arabic text-burgundy dark:text-gold mb-4 flex items-center gap-2">
+                            <i class="fa-regular fa-comments"></i>
+                            <span>المناقشات والتعقيبات الأكاديمية (${formatNumberWestern(comments.length)})</span>
+                        </h3>
+                        <form onsubmit="submitComment(event, '${post.id}')" class="space-y-3 mb-6">
+                            <input type="text" id="comment-author" required value="${currentUser ? escapeHTML(currentUser.name) : ''}" placeholder="اسم الباحث أو الطالب..." class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                            <textarea id="comment-text" rows="3" required placeholder="اكتب تعقيباً علمياً بناءً حول النص..." class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy"></textarea>
+                            <button type="submit" class="bg-burgundy hover:bg-burgundy-light text-white px-5 py-2 rounded-xl text-sm font-bold transition">نشر التعقيب</button>
+                        </form>
+                        <div class="space-y-3">
+                            ${commentsHTML}
+                        </div>
+                    </section>
+                </div>
+            `;
+        }
+
+        function copyQuote(paraIndex, postId) {
+            const post = posts.find(p => p.id === postId);
+            if (!post) return;
+            const paragraphs = String(post.content || '').split(/\n+/).map(p => p.trim()).filter(Boolean);
+            const selectedPara = paragraphs[paraIndex] || '';
+            const formatted = `"${selectedPara}"\n— ${post.author.name}، "${post.title}" (مدونات آداب اليرموك)`;
+            const temp = document.createElement('textarea');
+            temp.value = formatted;
+            document.body.appendChild(temp);
+            temp.select();
+            document.execCommand('copy');
+            temp.remove();
+            showToast('تم نسخ الاقتباس مع التوثيق الأكاديمي!');
+        }
+
+        function submitComment(e, postId) {
+            e.preventDefault();
+            const post = posts.find(p => p.id === postId);
+            if (!post) return;
+            const author = document.getElementById('comment-author').value.trim();
+            const text = document.getElementById('comment-text').value.trim();
+            if (!author || !text) return;
+            if (!Array.isArray(post.comments)) post.comments = [];
+            post.comments.unshift({
+                id: 'c-' + Date.now(),
+                author,
+                text,
+                date: formatCombinedDate(new Date(), 'ar')
+            });
+            saveToStorage(STORAGE_KEYS.POSTS, posts);
+            showToast('تمت إضافة تعقيبك الأكاديمي بنجاح');
+            render();
+        }
+
+        function renderWriteHTML() {
+            const deptOptions = FACULTY_DEPARTMENTS.map(d =>
+                `<option value="${escapeHTML(d)}" ${currentUser && currentUser.major === d ? 'selected' : ''}>${escapeHTML(d)}</option>`
+            ).join('');
+
+            return `
+                <div class="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-8">
+                    <!-- Publishing Guidelines -->
+                    <aside class="lg:col-span-1 bg-white dark:bg-paper-cardDark rounded-2xl border border-gray-200 dark:border-gray-800 p-6 h-fit shadow-sm">
+                        <div class="flex items-center gap-2.5 text-burgundy dark:text-gold mb-4">
+                            <i class="fa-solid fa-scale-balanced text-xl"></i>
+                            <h2 class="text-xl font-bold heading-arabic">شروط وضوابط النشر</h2>
+                        </div>
+                        <ul class="space-y-3 text-sm text-gray-600 dark:text-gray-300 leading-relaxed list-disc pr-5">
+                            <li>تُنشر التدوينة مباشرةً وفورياً على المنصة تحت المسؤولية العلمية والأخلاقية للكاتب، مع التزامه التام بالأمانة الأكاديمية وسلامة اللغة.</li>
+                            <li>يُرجى التمييز بدقة بين <strong>المقال الأصيل</strong> و<strong>نص المدونة اللغوية الموثق</strong> مع ذكر المصدر بدقة عند توثيق النصوص.</li>
+                            <li>تُرحب المنصة بالمشاركات باللغتين العربية والإنجليزية في كافة تخصصات كلية الآداب.</li>
+                            <li>تُفهرس جميع النصوص تلقائياً في مختبر المدونة اللغوية لخدمة البحث اللساني.</li>
+                        </ul>
+                    </aside>
+
+                    <!-- Submission Form -->
+                    <div class="lg:col-span-2 bg-white dark:bg-paper-cardDark rounded-2xl border border-gray-200 dark:border-gray-800 p-6 sm:p-8 shadow-sm">
+                        <h2 class="text-2xl font-bold heading-arabic text-burgundy dark:text-gold mb-6">إضافة تدوينة أو نص مدونة لغوية</h2>
+                        <form onsubmit="handlePostSubmit(event)" class="space-y-5">
+                            <!-- Smart Conditional Text Type Toggle -->
+                            <div>
+                                <label class="block text-xs font-bold mb-2 text-gray-700 dark:text-gray-300">نوع النص *</label>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <label class="cursor-pointer">
+                                        <input type="radio" name="textType" value="article" checked onchange="toggleTextTypeFields()" class="peer sr-only">
+                                        <div class="p-3.5 rounded-xl border-2 border-gray-200 dark:border-gray-700 peer-checked:border-burgundy peer-checked:bg-burgundy/5 dark:peer-checked:border-gold dark:peer-checked:bg-gold/10 transition flex items-center gap-3">
+                                            <i class="fa-solid fa-feather-pointed text-burgundy dark:text-gold text-lg"></i>
+                                            <div>
+                                                <div class="font-bold text-sm">مقال بقلم الكاتب</div>
+                                                <div class="text-[11px] text-gray-500">دراسة، تأمل أدبي، أو مقالة نقدية</div>
+                                            </div>
+                                        </div>
+                                    </label>
+                                    <label class="cursor-pointer">
+                                        <input type="radio" name="textType" value="corpus" onchange="toggleTextTypeFields()" class="peer sr-only">
+                                        <div class="p-3.5 rounded-xl border-2 border-gray-200 dark:border-gray-700 peer-checked:border-burgundy peer-checked:bg-burgundy/5 dark:peer-checked:border-gold dark:peer-checked:bg-gold/10 transition flex items-center gap-3">
+                                            <i class="fa-solid fa-database text-burgundy dark:text-gold text-lg"></i>
+                                            <div>
+                                                <div class="font-bold text-sm">نص مدونة لغوية موثق</div>
+                                                <div class="text-[11px] text-gray-500">عينة نصية من مصدر موثق للتحليل</div>
+                                            </div>
+                                        </div>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <!-- Conditional Source Input -->
+                            <div id="corpus-source-wrapper" class="hidden">
+                                <label class="block text-xs font-bold mb-1 text-burgundy dark:text-gold">مصدر النص / التوثيق *</label>
+                                <input type="text" id="post-source" placeholder="مثال: صحيفة الجزيرة، كتاب أدبي، نص إخباري..." class="w-full px-4 py-2.5 rounded-xl border border-burgundy/40 dark:border-gold/50 bg-burgundy/[0.02] dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">اسم الكاتب / الموثِّق *</label>
+                                    <input type="text" id="post-author-name" required value="${currentUser ? escapeHTML(currentUser.name) : ''}" placeholder="الاسم الثلاثي أو اللقب العلمي" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">الصفة الأكاديمية *</label>
+                                    <select id="post-author-role" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                                        <option value="طالب / باحث" ${currentUser && currentUser.role === 'طالب / باحث' ? 'selected' : ''}>طالب / باحث</option>
+                                        <option value="عضو هيئة تدريس" ${currentUser && currentUser.role === 'عضو هيئة تدريس' ? 'selected' : ''}>عضو هيئة تدريس</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">القسم الأكاديمي *</label>
+                                    <select id="post-author-major" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                                        ${deptOptions}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">صورة الكاتب الشخصية (اختياري)</label>
+                                    <input type="file" id="post-avatar-file" accept="image/*" class="w-full text-xs text-gray-500 file:ml-3 file:py-2 file:px-3.5 file:rounded-full file:border-0 file:text-xs file:font-semibold file:bg-burgundy/10 file:text-burgundy">
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">تصنيف القسم *</label>
+                                    <select id="post-category" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                                        <option value="اللغة العربية وآدابها">اللغة العربية وآدابها</option>
+                                        <option value="اللغات والترجمة">اللغات والترجمة</option>
+                                        <option value="التاريخ">التاريخ</option>
+                                        <option value="الجغرافيا">الجغرافيا</option>
+                                        <option value="علم الاجتماع">علم الاجتماع</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">نوع الخطاب (Genre) *</label>
+                                    <select id="post-genre" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                                        <option value="أكاديمي">أكاديمي</option>
+                                        <option value="أدبي">أدبي</option>
+                                        <option value="نقدي">نقدي</option>
+                                        <option value="إعلامي">إعلامي</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">لغة النص *</label>
+                                    <select id="post-lang" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                                        <option value="ar">العربية (RTL)</option>
+                                        <option value="en">English (LTR)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">عنوان التدوينة أو العينة النصية *</label>
+                                    <input type="text" id="post-title" required placeholder="أدخل عنواناً واضحاً ومعبراً..." class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold mb-1 text-gray-700 dark:text-gray-300">موضوع المدونة / الوسم (اختياري)</label>
+                                    <input type="text" id="post-topic" placeholder="مثال: الخطاب الصحفي، لغة الشباب، مصطلحات الذكاء الاصطناعي..." class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                                </div>
+                            </div>
+
+                            <div>
+                                <div class="flex items-center justify-between mb-1">
+                                    <label class="block text-xs font-bold text-gray-700 dark:text-gray-300">محتوى النص *</label>
+                                    <span class="text-[11px] text-gray-400">افصل بين الفقرات بسطر جديد لتسهيل القراءة والاقتباس</span>
+                                </div>
+                                <textarea id="post-content" rows="9" required placeholder="اكتب مقالك اللغوي أو الأدبي هنا..." class="w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm leading-relaxed outline-none focus:ring-2 focus:ring-burgundy"></textarea>
+                            </div>
+
+                            <button type="submit" class="w-full bg-burgundy hover:bg-burgundy-light text-white font-bold py-3.5 rounded-xl shadow-md transition flex items-center justify-center gap-2">
+                                <i class="fa-solid fa-paper-plane"></i>
+                                <span>نشر التدوينة فوراً</span>
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            `;
+        }
+
+        function toggleTextTypeFields() {
+            const selected = document.querySelector('input[name="textType"]:checked')?.value || 'article';
+            const sourceWrapper = document.getElementById('corpus-source-wrapper');
+            const sourceInput = document.getElementById('post-source');
+            const contentArea = document.getElementById('post-content');
+            if (selected === 'corpus') {
+                sourceWrapper.classList.remove('hidden');
+                sourceInput.required = true;
+                contentArea.placeholder = 'ألصق النص الموثق من مصدره هنا لإضافته إلى المدونة اللغوية...';
+            } else {
+                sourceWrapper.classList.add('hidden');
+                sourceInput.required = false;
+                contentArea.placeholder = 'اكتب مقالك اللغوي أو الأدبي هنا...';
+            }
+        }
+
+        function handlePostSubmit(e) {
+            e.preventDefault();
+            const textType = document.querySelector('input[name="textType"]:checked')?.value || 'article';
+            const source = document.getElementById('post-source').value.trim();
+            if (textType === 'corpus' && !source) {
+                showToast('يرجى إدخال مصدر النص الموثق', 'error');
+                return;
+            }
+            const authorName = document.getElementById('post-author-name').value.trim();
+            const authorRole = document.getElementById('post-author-role').value;
+            const authorMajor = document.getElementById('post-author-major').value;
+            const category = document.getElementById('post-category').value;
+            const genre = document.getElementById('post-genre').value;
+            const lang = document.getElementById('post-lang').value;
+            const title = document.getElementById('post-title').value.trim();
+            const topic = document.getElementById('post-topic').value.trim();
+            const content = document.getElementById('post-content').value.trim();
+            const fileInput = document.getElementById('post-avatar-file');
+
+            const createPost = (avatarData) => {
+                const resolvedAvatar = avatarData || (currentUser && currentUser.name === authorName ? currentUser.avatar : null);
+                const newPost = {
+                    id: 'post-' + Date.now(),
+                    textType,
+                    source: textType === 'corpus' ? source : '',
+                    title,
+                    topic,
+                    category,
+                    genre,
+                    lang,
+                    content,
+                    date: formatCombinedDate(new Date(), lang),
+                    author: {
+                        name: authorName,
+                        role: authorRole,
+                        major: authorMajor,
+                        avatar: resolvedAvatar
+                    },
+                    comments: []
+                };
+                posts.unshift(newPost);
+                saveToStorage(STORAGE_KEYS.POSTS, posts);
+                showToast('تم نشر التدوينة بنجاح في مدونات آداب اليرموك!');
+                router.navigate('home');
+            };
+
+            if (fileInput && fileInput.files && fileInput.files[0]) {
+                const reader = new FileReader();
+                reader.onload = (ev) => createPost(ev.target.result);
+                reader.onerror = () => createPost(null);
+                reader.readAsDataURL(fileInput.files[0]);
+            } else {
+                createPost(null);
+            }
+        }
+
+        function renderAuthorHTML(authorName) {
+            const authorPosts = posts.filter(p => p.author.name === authorName);
+            const registeredUser = users.find(u => u.name === authorName);
+            const authorInfo = registeredUser || (authorPosts[0] && authorPosts[0].author) || {
+                name: authorName,
+                role: 'باحث أكاديمي',
+                major: 'كلية الآداب - جامعة اليرموك',
+                bio: 'كاتب ومساهم في مدونات آداب اليرموك.',
+                avatar: null
+            };
+
+            const listHTML = authorPosts.length
+                ? authorPosts.map(p => `
+                    <div onclick="router.navigate('article', '${p.id}')" class="p-5 rounded-2xl bg-white dark:bg-paper-cardDark border border-gray-200 dark:border-gray-800 hover:border-gold transition cursor-pointer flex items-center justify-between gap-4">
+                        <div>
+                            <div class="flex items-center gap-2 mb-1">
+                                ${renderTextTypeBadge(p)}
+                                <span class="text-xs text-gray-500">${escapeHTML(p.category)} • ${escapeHTML(p.date)}</span>
+                            </div>
+                            <h4 class="font-bold text-lg heading-arabic text-gray-900 dark:text-white">${escapeHTML(p.title)}</h4>
+                        </div>
+                        <i class="fa-solid fa-chevron-left text-gray-400"></i>
+                    </div>
+                `).join('')
+                : `<p class="text-sm text-gray-500">لا توجد تدوينات منشورة لهذا الكاتب حالياً.</p>`;
+
+            return `
+                <div class="max-w-4xl mx-auto space-y-8">
+                    <div class="bg-white dark:bg-paper-cardDark rounded-3xl border border-gray-200 dark:border-gray-800 p-6 sm:p-8 flex flex-col sm:flex-row items-center sm:items-start gap-6 shadow-sm">
+                        ${renderAvatarHTML(authorInfo.name, authorInfo.avatar, 'w-20 h-20 text-2xl')}
+                        <div class="text-center sm:text-right flex-grow">
+                            <h2 class="text-2xl font-bold heading-arabic text-burgundy dark:text-gold">${escapeHTML(authorInfo.name)}</h2>
+                            <p class="text-sm font-semibold text-gray-600 dark:text-gray-300 mt-1">${escapeHTML(authorInfo.role)} • ${escapeHTML(authorInfo.major)}</p>
+                            <p class="text-sm text-gray-500 dark:text-gray-400 mt-3 leading-relaxed">${escapeHTML(authorInfo.bio || 'عضو في مجتمع مدونات آداب اليرموك الأكاديمي.')}</p>
+                        </div>
+                    </div>
+                    <div>
+                        <h3 class="text-xl font-bold heading-arabic text-gray-800 dark:text-gray-100 mb-4">أرشيف التدوينات المنشورة (${authorPosts.length})</h3>
+                        <div class="space-y-3">${listHTML}</div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderAccountHTML() {
+            if (!currentUser) {
+                return `<div class="text-center py-16">
+                    <p class="text-lg font-bold mb-4">يرجى تسجيل الدخول للوصول إلى لوحة حسابك الأكاديمي.</p>
+                    <button onclick="openAuthModal()" class="bg-burgundy text-white px-6 py-2.5 rounded-full text-sm font-bold">تسجيل الدخول</button>
+                </div>`;
+            }
+
+            const myPosts = posts.filter(p => p.author.name === currentUser.name);
+            const deptOptions = FACULTY_DEPARTMENTS.map(d =>
+                `<option value="${escapeHTML(d)}" ${currentUser.major === d ? 'selected' : ''}>${escapeHTML(d)}</option>`
+            ).join('');
+
+            const myPostsHTML = myPosts.length
+                ? myPosts.map(p => `
+                    <div class="p-4 rounded-2xl bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 flex items-center justify-between gap-4">
+                        <div onclick="router.navigate('article', '${p.id}')" class="cursor-pointer min-w-0">
+                            <div class="flex items-center gap-2 mb-1">
+                                ${renderTextTypeBadge(p)}
+                                <span class="text-xs text-gray-500">${escapeHTML(p.date)}</span>
+                            </div>
+                            <h4 class="font-bold text-base text-gray-900 dark:text-white truncate">${escapeHTML(p.title)}</h4>
+                        </div>
+                        <button onclick="deleteMyPost('${p.id}')" class="px-3 py-1.5 rounded-lg bg-red-600/10 text-red-600 hover:bg-red-600 hover:text-white text-xs font-bold transition shrink-0">
+                            <i class="fa-solid fa-trash-can ml-1"></i> حذف
+                        </button>
+                    </div>
+                `).join('')
+                : `<p class="text-sm text-gray-500">لم تقم بنشر أي تدوينات بعد.</p>`;
+
+            return `
+                <div class="max-w-4xl mx-auto space-y-8">
+                    <div class="bg-white dark:bg-paper-cardDark rounded-3xl border border-gray-200 dark:border-gray-800 p-6 sm:p-8 shadow-sm">
+                        <div class="flex flex-col sm:flex-row items-center justify-between gap-4 pb-6 border-b border-gray-100 dark:border-gray-800">
+                            <div class="flex items-center gap-4">
+                                ${renderAvatarHTML(currentUser.name, currentUser.avatar, 'w-16 h-16 text-xl')}
+                                <div>
+                                    <h2 class="text-2xl font-bold heading-arabic text-burgundy dark:text-gold">${escapeHTML(currentUser.name)}</h2>
+                                    <p class="text-xs sm:text-sm text-gray-500">${escapeHTML(currentUser.email)} • ${escapeHTML(currentUser.role)}</p>
+                                </div>
+                            </div>
+                            <button onclick="logoutUser()" class="px-4 py-2 rounded-xl border border-red-300 text-red-600 hover:bg-red-600 hover:text-white text-xs font-bold transition">
+                                تسجيل الخروج
+                            </button>
+                        </div>
+
+                        <form onsubmit="updateUserProfile(event)" class="mt-6 space-y-4">
+                            <h3 class="font-bold text-base text-gray-800 dark:text-gray-100">تحديث البيانات الأكاديمية</h3>
+                            <div>
+                                <label class="block text-xs font-bold mb-1 text-gray-600 dark:text-gray-400">القسم الأكاديمي</label>
+                                <select id="acc-major" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm">
+                                    ${deptOptions}
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold mb-1 text-gray-600 dark:text-gray-400">النبذة التعريفية</label>
+                                <textarea id="acc-bio" rows="2" class="w-full px-4 py-2 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm">${escapeHTML(currentUser.bio || '')}</textarea>
+                            </div>
+                            <button type="submit" class="bg-burgundy hover:bg-burgundy-light text-white px-5 py-2 rounded-xl text-xs font-bold transition">حفظ التعديلات</button>
+                        </form>
+                    </div>
+
+                    <div class="bg-white dark:bg-paper-cardDark rounded-3xl border border-gray-200 dark:border-gray-800 p-6 sm:p-8 shadow-sm">
+                        <h3 class="text-xl font-bold heading-arabic text-burgundy dark:text-gold mb-4">تدويناتي ونصوصي المنشورة (${myPosts.length})</h3>
+                        <div class="space-y-3">${myPostsHTML}</div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function updateUserProfile(e) {
+            e.preventDefault();
+            if (!currentUser) return;
+            currentUser.major = document.getElementById('acc-major').value;
+            currentUser.bio = document.getElementById('acc-bio').value.trim();
+            const idx = users.findIndex(u => u.id === currentUser.id);
+            if (idx >= 0) users[idx] = { ...currentUser };
+            saveToStorage(STORAGE_KEYS.CURRENT_USER, currentUser);
+            saveToStorage(STORAGE_KEYS.USERS, users);
+            showToast('تم تحديث ملفك الأكاديمي بنجاح');
+            render();
+        }
+
+        function deleteMyPost(postId) {
+            posts = posts.filter(p => p.id !== postId);
+            saveToStorage(STORAGE_KEYS.POSTS, posts);
+            showToast('تم حذف التدوينة من المدونة');
+            render();
+        }
+
+        // --- BUILT-IN CORPUS LAB (KWIC & WORD FREQUENCY) ---
+        function renderCorpusLabHTML() {
+            const stopWords = new Set(['في', 'من', 'على', 'إلى', 'عن', 'أن', 'إن', 'ما', 'لا', 'لم', 'لن', 'هذا', 'هذه', 'التي', 'الذي', 'مع', 'بين', 'كما', 'أو', 'ثم', 'قد', 'كان', 'كانت', 'the', 'and', 'of', 'to', 'in', 'a', 'is', 'that', 'for', 'on', 'with', 'as']);
+            const freqMap = {};
+            posts.forEach(p => {
+                const tokens = String(p.content || '')
+                    .replace(/<[^>]*>/g, ' ')
+                    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+                    .toLowerCase()
+                    .split(/\s+/)
+                    .filter(w => w.length > 1 && !stopWords.has(w));
+                tokens.forEach(t => {
+                    freqMap[t] = (freqMap[t] || 0) + 1;
+                });
+            });
+
+            const topWords = Object.entries(freqMap).sort((a, b) => b[1] - a[1]).slice(0, 10);
+            const topWordsHTML = topWords.length
+                ? topWords.map(([word, count], i) => `
+                    <tr class="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer" onclick="runKwicSearch('${escapeHTML(word).replace(/'/g, "\\'")}')">
+                        <td class="py-2.5 px-3 text-xs text-gray-500">${formatNumberWestern(i + 1)}</td>
+                        <td class="py-2.5 px-3 font-bold text-burgundy dark:text-gold text-sm">${escapeHTML(word)}</td>
+                        <td class="py-2.5 px-3 text-xs font-semibold">${formatNumberWestern(count)}</td>
+                    </tr>
+                `).join('')
+                : `<tr><td colspan="3" class="py-6 text-center text-xs text-gray-500">أضف نصوصاً أو مقالات أولاً لعرض قائمة التكرار المعجمي.</td></tr>`;
+
+            // KWIC Matches
+            const q = state.kwicQuery.trim();
+            let kwicRowsHTML = '';
+            if (q) {
+                const matches = [];
+                posts.forEach(p => {
+                    const words = String(p.content || '').replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean);
+                    words.forEach((w, idx) => {
+                        const cleanW = w.replace(/[^\p{L}\p{N}]/gu, '');
+                        if (cleanW.toLowerCase() === q.toLowerCase() || cleanW.includes(q)) {
+                            const rightCtx = words.slice(Math.max(0, idx - 5), idx).join(' ');
+                            const leftCtx = words.slice(idx + 1, idx + 6).join(' ');
+                            matches.push({ rightCtx, keyword: w, leftCtx, title: p.title });
+                        }
+                    });
+                });
+
+                kwicRowsHTML = matches.length
+                    ? matches.slice(0, 50).map(m => `
+                        <tr class="border-b border-gray-100 dark:border-gray-800 text-xs sm:text-sm">
+                            <td class="py-2.5 px-3 text-left text-gray-600 dark:text-gray-300">${escapeHTML(m.rightCtx)}</td>
+                            <td class="py-2.5 px-3 text-center font-bold text-white bg-burgundy rounded">${escapeHTML(m.keyword)}</td>
+                            <td class="py-2.5 px-3 text-right text-gray-600 dark:text-gray-300">${escapeHTML(m.leftCtx)}</td>
+                        </tr>
+                    `).join('')
+                    : `<tr><td colspan="3" class="py-6 text-center text-xs text-gray-500">لم يتم العثور على شواهد سياقية للكلمة "${escapeHTML(q)}".</td></tr>`;
+            } else {
+                kwicRowsHTML = `<tr><td colspan="3" class="py-6 text-center text-xs text-gray-500">اكتب كلمة في مربع البحث أعلاه أو انقر على أي كلمة من قائمة التكرار لعرض سياقاتها.</td></tr>`;
+            }
+
+            return `
+                <div class="space-y-8">
+                    <div class="bg-white dark:bg-paper-cardDark rounded-3xl border border-gray-200 dark:border-gray-800 p-6 sm:p-8 shadow-sm">
+                        <h2 class="text-2xl font-bold heading-arabic text-burgundy dark:text-gold mb-2">مختبر المدونة اللغوية (Corpus Lab)</h2>
+                        <p class="text-sm text-gray-600 dark:text-gray-400">أداة تحليل معجمي وسياقي فورية مستوحاة من AntConc لفحص النصوص والمقالات المنشورة على المنصة.</p>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <!-- Top 10 Word Frequency -->
+                        <div class="lg:col-span-1 bg-white dark:bg-paper-cardDark rounded-2xl border border-gray-200 dark:border-gray-800 p-5 shadow-sm">
+                            <h3 class="font-bold text-base heading-arabic text-burgundy dark:text-gold mb-3 flex items-center gap-2">
+                                <i class="fa-solid fa-chart-simple"></i>
+                                <span>قائمة التكرار (أكثر 10 كلمات)</span>
+                            </h3>
+                            <table class="w-full text-right">
+                                <thead>
+                                    <tr class="border-b border-gray-200 dark:border-gray-700 text-xs text-gray-500">
+                                        <th class="py-2 px-3">#</th>
+                                        <th class="py-2 px-3">الكلمة</th>
+                                        <th class="py-2 px-3">التكرار</th>
+                                    </tr>
+                                </thead>
+                                <tbody>${topWordsHTML}</tbody>
+                            </table>
+                        </div>
+
+                        <!-- KWIC Concordancer -->
+                        <div class="lg:col-span-2 bg-white dark:bg-paper-cardDark rounded-2xl border border-gray-200 dark:border-gray-800 p-5 shadow-sm">
+                            <h3 class="font-bold text-base heading-arabic text-burgundy dark:text-gold mb-3 flex items-center gap-2">
+                                <i class="fa-solid fa-align-center"></i>
+                                <span>الكشاف السياقي (KWIC Concordancer)</span>
+                            </h3>
+                            <div class="flex gap-2 mb-4">
+                                <input type="text" id="kwic-input" value="${escapeHTML(state.kwicQuery)}" oninput="runKwicSearch(this.value)" placeholder="ابحث عن كلمة عربية أو إنجليزية داخل المدونة..." class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm outline-none focus:ring-2 focus:ring-burgundy">
+                            </div>
+                            <div class="overflow-x-auto">
+                                <table class="w-full">
+                                    <thead>
+                                        <tr class="border-b border-gray-200 dark:border-gray-700 text-xs text-gray-500">
+                                            <th class="py-2 px-3 text-left w-2/5">السياق السابق</th>
+                                            <th class="py-2 px-3 text-center w-1/5">الكلمة المستهدفة</th>
+                                            <th class="py-2 px-3 text-right w-2/5">السياق اللاحق</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>${kwicRowsHTML}</tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function runKwicSearch(val) {
+            state.kwicQuery = val;
+            render();
+            const inp = document.getElementById('kwic-input');
+            if (inp) {
+                inp.focus();
+                inp.setSelectionRange(inp.value.length, inp.value.length);
+            }
+        }
+
+        // --- AI LINGUISTIC TOOLS DIRECTORY ---
+        function renderAiToolsHTML() {
+            const filteredTools = state.aiCategoryFilter === 'All'
+                ? aiTools
+                : aiTools.filter(t => t.category === state.aiCategoryFilter);
+
+            const cardsHTML = filteredTools.map(tool => `
+                <div class="bg-white dark:bg-paper-cardDark rounded-2xl border border-gray-200 dark:border-gray-800 p-6 shadow-sm hover:border-gold transition flex flex-col justify-between">
+                    <div>
+                        <div class="flex items-center justify-between gap-2 mb-3">
+                            <span class="text-xs font-bold px-3 py-1 rounded-full bg-burgundy/10 text-burgundy dark:text-gold">${escapeHTML(tool.category)}</span>
+                            <a href="${escapeHTML(tool.url)}" target="_blank" rel="noopener" class="text-xs font-bold text-burgundy dark:text-gold hover:underline flex items-center gap-1">
+                                <span>زيارة الموقع</span>
+                                <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                            </a>
+                        </div>
+                        <h3 class="text-xl font-bold font-inter text-gray-900 dark:text-white mb-2">${escapeHTML(tool.name)}</h3>
+                        <p class="text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
+                            ${escapeHTML(tool.description || 'أداة رقمية مساندة للتحليل اللغوي والبحث الأكاديمي.')}
+                        </p>
+                    </div>
+                </div>
+            `).join('');
+
+            return `
+                <div class="space-y-6">
+                    <div class="bg-white dark:bg-paper-cardDark rounded-3xl border border-gray-200 dark:border-gray-800 p-6 sm:p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
+                        <div>
+                            <h2 class="text-2xl font-bold heading-arabic text-burgundy dark:text-gold">دليل أدوات الذكاء الاصطناعي واللسانيات الحاسوبية</h2>
+                            <p class="text-sm text-gray-600 dark:text-gray-400 mt-1">مكتبة تشاركية لأهم المنصات والبرامج التي تخدم تحليل المدونات، التدقيق اللغوي، والبحث العلمي.</p>
+                        </div>
+                        <button onclick="openAddToolModal()" class="bg-burgundy hover:bg-burgundy-light text-white px-5 py-2.5 rounded-full text-sm font-bold shadow transition shrink-0">
+                            + أضف أداة ذكاء اصطناعي
+                        </button>
+                    </div>
+
+                    <div class="flex flex-wrap gap-2 text-xs font-bold">
+                        ${['All', 'تحليل المدونات', 'التدقيق اللغوي', 'الترجمة', 'البحث العلمي'].map(cat => `
+                            <button onclick="state.aiCategoryFilter='${cat}'; render();" class="px-3.5 py-1.5 rounded-full transition ${state.aiCategoryFilter === cat ? 'bg-burgundy text-white' : 'bg-white dark:bg-paper-cardDark text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-800'}">
+                                ${cat === 'All' ? 'جميع الأدوات' : cat}
+                            </button>
+                        `).join('')}
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                        ${cardsHTML}
+                    </div>
+                </div>
+            `;
+        }
+
+        function openAddToolModal() {
+            openModal(`
+                <div class="pt-2">
+                    <h2 class="text-xl font-bold heading-arabic text-burgundy dark:text-gold mb-4">+ إضافة أداة ذكاء اصطناعي أو تحليل لغوي</h2>
+                    <form onsubmit="handleAddToolSubmit(event)" class="space-y-4">
+                        <div>
+                            <label class="block text-xs font-bold mb-1">اسم الأداة *</label>
+                            <input type="text" id="tool-name" required placeholder="مثال: Sketch Engine / ChatGPT" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold mb-1">رابط الموقع (URL) *</label>
+                            <input type="url" id="tool-url" required placeholder="https://..." dir="ltr" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold mb-1">التصنيف *</label>
+                            <select id="tool-category" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm">
+                                <option value="تحليل المدونات">تحليل المدونات</option>
+                                <option value="التدقيق اللغوي">التدقيق اللغوي</option>
+                                <option value="الترجمة">الترجمة</option>
+                                <option value="البحث العلمي">البحث العلمي</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold mb-1">نبذة عن الأداة وطريقة الاستفادة منها (اختياري)</label>
+                            <textarea id="tool-desc" rows="3" placeholder="اشرح بإيجاز كيف تساعد هذه الأداة طلبة كلية الآداب..." class="w-full px-4 py-2 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 text-sm"></textarea>
+                        </div>
+                        <button type="submit" class="w-full bg-burgundy hover:bg-burgundy-light text-white font-bold py-3 rounded-xl transition">حفظ الأداة في الدليل</button>
+                    </form>
+                </div>
+            `);
+        }
+
+        function handleAddToolSubmit(e) {
+            e.preventDefault();
+            const name = document.getElementById('tool-name').value.trim();
+            const url = document.getElementById('tool-url').value.trim();
+            const category = document.getElementById('tool-category').value;
+            const description = document.getElementById('tool-desc').value.trim();
+            if (!name || !url) return;
+            aiTools.unshift({
+                id: 'tool-' + Date.now(),
+                name,
+                url,
+                category,
+                description
+            });
+            saveToStorage(STORAGE_KEYS.AI_TOOLS, aiTools);
+            closeModal();
+            showToast('تمت إضافة الأداة إلى الدليل بنجاح');
+            render();
+        }
+
+        // --- MAIN RENDER DISPATCHER ---
+        function render() {
+            const container = document.getElementById('app-content');
+            if (!container) return;
+
+            // Highlight active desktop nav tab
+            document.querySelectorAll('.main-nav-tab').forEach(tab => {
+                tab.classList.remove('text-burgundy', 'dark:text-gold', 'font-bold');
+                tab.classList.add('text-gray-600', 'dark:text-gray-300');
+            });
+            if (state.view === 'home') {
+                document.getElementById('nav-tab-home')?.classList.add('text-burgundy', 'dark:text-gold', 'font-bold');
+            } else if (state.view === 'corpus-lab') {
+                document.getElementById('nav-tab-corpus')?.classList.add('text-burgundy', 'dark:text-gold', 'font-bold');
+            } else if (state.view === 'ai-tools') {
+                document.getElementById('nav-tab-aitools')?.classList.add('text-burgundy', 'dark:text-gold', 'font-bold');
+            }
+
+            if (state.view === 'home') {
+                container.innerHTML = renderHomeHTML();
+            } else if (state.view === 'article') {
+                container.innerHTML = renderArticleHTML(state.selectedPostId);
+            } else if (state.view === 'write') {
+                container.innerHTML = renderWriteHTML();
+            } else if (state.view === 'author') {
+                container.innerHTML = renderAuthorHTML(state.selectedAuthorName);
+            } else if (state.view === 'account') {
+                container.innerHTML = renderAccountHTML();
+            } else if (state.view === 'corpus-lab') {
+                container.innerHTML = renderCorpusLabHTML();
+            } else if (state.view === 'ai-tools') {
+                container.innerHTML = renderAiToolsHTML();
+            } else {
+                container.innerHTML = renderHomeHTML();
+            }
+        }
+
+        function initializeApp() {
             if (window.localStorage.getItem('yarmouk_dark_mode') === '1') {
                 document.documentElement.classList.add('dark');
                 const icon = document.getElementById('darkModeIcon');
